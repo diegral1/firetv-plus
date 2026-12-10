@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  tv.dumbtv.homebridge - FireTV+ HomeBridge: invisible priority-999 HOME
+  trampoline + boot receiver. directBootAware, ~10 KB, no resources.
+
+  Why: com.amazon.tv.launcher declares MAIN+HOME at priority 950 and is a
+  protected package on Fire OS 6 (kill/force-stop/disable all refused;
+  third-party HOME filters are clamped to priority 0). At boot, however,
+  AMS starts this bridge as home before the launcher ever creates a
+  window, and the bridge immediately starts your custom launcher on top:
+  zero Amazon frames on the boot path. The residual ~100 ms Amazon flash
+  on a later HOME press is an OS pin (see README "Honest limitations").
+
+  v5: resolves the custom launcher at runtime (any sideloaded HOME app),
+  removed the dead pre-warm BOOT_COMPLETED broadcast (non-system apps
+  cannot send it on API 25) and the long-dead homekey receiver.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="tv.dumbtv.homebridge"
+    android:versionCode="5"
+    android:versionName="1.4"
+    android:installLocation="internalOnly">
+
+    <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="25" />
+
+    <!-- HomeBridgeBootReceiver: BOOT_COMPLETED / LOCKED_BOOT_COMPLETED. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Normal permission (auto-granted): killBackgroundProcesses() down to SERVICE_ADJ=500. -->
+    <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
+
+    <application
+        android:label="DumbTV Home Bridge"
+        android:icon="@android:drawable/sym_def_app_icon"
+        android:allowBackup="false"
+        android:hasCode="true"
+        android:directBootAware="true"
+        android:supportsRtl="false"
+        android:theme="@android:style/Theme.Translucent.NoTitleBar">
+
+        <!--
+          HOME filter — mirror of com.amazon.tv.launcher/.ui.HomeActivity_vNext
+          (MAIN + DEFAULT + HOME + fireos.intent.category.MAIN_HOME), priority 999 > 950.
+          Deliberately NOT declaring LEANBACK_LAUNCHER: the bridge must never show up in the
+          app grid, and extra categories do not affect HOME resolution.
+        -->
+        <activity
+            android:name=".HomeBridgeActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true"
+            android:launchMode="singleInstance"
+            android:directBootAware="true">
+            <intent-filter android:priority="999">
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="fireos.intent.category.MAIN_HOME" />
+            </intent-filter>
+        </activity>
+
+        <!--
+          Belt-and-suspenders: start DumbTV directly from the boot broadcast, ahead of (or
+          instead of) the HOME resolution path, with no AlarmManager min_futurity clamp.
+          On API 25 the HOME resolution wins first (24.1 s vs BOOT_COMPLETED at ~24.7 s); this
+          receiver is the fallback, the pre-warm trigger and the boot-trace writer.
+        -->
+        <receiver
+            android:name=".HomeBridgeBootReceiver"
+            android:enabled="true"
+            android:exported="true"
+            android:directBootAware="true">
+            <intent-filter android:priority="999">
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!--
+          Minimal resident helper: holds exactly one delayed killBackgroundProcesses() attempt
+          at boot +20 s. No receiver, no polling, not a foreground service.
+        -->
+        <service
+            android:name=".HomeBridgeGuardService"
+            android:exported="false"
+            android:enabled="true"
+            android:stopWithTask="false" />
+    </application>
+</manifest>

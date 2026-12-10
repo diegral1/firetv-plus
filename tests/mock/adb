@@ -1,0 +1,560 @@
+#!/usr/bin/env python3
+"""Stateful mock `adb` for FireTV+ offline tests (Fire OS 6 / API 25 fake).
+
+Interposes the exact adb subset firetv-plus.sh uses, with a small fake
+device whose state lives in $MOCK_ADB_STATE (JSON). Every invocation is
+appended to $MOCK_ADB_LOG. No network, no real device: the serial is
+always the fictional "mock-aftmm:5555".
+
+Initial state mimics a stock-ish Fire TV Stick 4K (AFTMM):
+  * ~90 filler packages already disabled-user, 250 filler enabled
+  * the real Amazon/user package names the profiles reference
+  * 7 stub-backed Amazon updates still sitting in /data/app
+  * stock settings (animations 1, screensaver on, no alarm constants)
+so apply -> idempotent re-apply -> rollback must return to it exactly.
+"""
+import json
+import os
+import re
+import sys
+
+STATE = os.environ.get("MOCK_ADB_STATE", "/tmp/mock_adb_state.json")
+CALLS = os.environ.get("MOCK_ADB_LOG", "/tmp/mock_adb_calls.log")
+
+REAL_PACKAGES = [
+    "tv.dumbtv.home", "dnsfilter.android", "org.smarttube.stable", "com.stremio.one",
+    "com.esaba.downloader", "tv.mxliptv.app", "tv.miptv.max", "ar.tvplayer.tv",
+    "com.github.razenfr.xtratv", "io.github.jqssun.airplay",
+    "com.amazon.tv.launcher", "com.amazon.ftv.screensaver", "com.amazon.ftv.xpicker",
+    "com.amazon.neodelegate", "com.amazon.alta.h2clientservice",
+    "com.amazon.neopactservice", "com.amazon.ods.kindleconnect",
+    "com.amazon.vizzini", "com.amazon.whad", "com.amazon.tcomm",
+    "com.amazon.tv.devicecontrol", "com.amazon.tv.settings.v2",
+    "com.amazon.webview.chromium", "com.amazon.webview", "com.android.webview",
+    "com.amazon.venezia", "com.amazon.device.software.ota", "com.amazon.tv.oobe",
+    "com.amazon.tv.csapp", "com.amazon.securitysyncclient",
+    "com.amazon.whisperlink.core.android", "com.amazon.diode",
+    "com.amazon.device.logmanager", "com.amazon.device.metrics", "com.amazon.client.metrics",
+    "com.amazon.adep", "com.amazon.ftvads.deeplinking", "com.fireos.usagestats.proxy",
+    "com.amazon.device.settings", "com.amazon.firehomestarter", "android",
+    # Safe-tier names
+    "com.amazon.kso.blackbird", "com.amazon.avls.experience", "com.amazon.device.sale.service",
+    "com.amazon.minitv.android.app", "com.amazon.stillwatching.activity",
+    "com.amazon.storm.lightning.tutorial", "com.amazon.platform.fdrw",
+    "com.amazon.tv.consents", "com.amazon.tv.legalresources", "com.amazon.tv.legal.notices",
+    "com.amazon.tv.support", "com.amazon.csm.htmlruntime", "com.amazon.device.rdmapplication",
+    "com.android.printspooler", "com.android.dreams.basic", "com.svox.pico",
+    "com.amazon.kindleautomatictimezone", "com.amazon.device.lowstoragemanager",
+    "com.amazon.tv.resolutioncycler", "com.google.android.athome.globalkeyinterceptor",
+    "com.amazon.bueller.photos", "com.imdb.livingroom.firetv",
+    "com.amazon.imdb.tv.android.app", "com.amazon.cloud9", "com.amazon.ssm",
+    "com.android.providers.downloads.ui",
+    # Max-tier / Alexa names
+    "com.amazon.tahoe", "com.amazon.cast.sink", "com.amazon.awvflingreceiver",
+    "com.amazon.ssdpservice", "com.amazon.dialservice", "com.amazon.storm.lightning.services",
+    "com.amazon.device.sync", "com.amazon.sync.service", "com.amazon.sync.provider.ipc",
+    "com.amazon.dcpms.fos.service", "com.amazon.assetsync.service",
+    "com.amazon.firerestapiframework", "com.amazon.prism.android.service",
+    "com.amazon.bueller.notification", "com.amazon.tv.notificationcenter",
+    "com.amazon.aria", "com.amazon.mvpdauth", "com.amazon.tv.turnstile",
+    "com.amazon.recess", "com.amazon.naatyam", "com.amazon.aca", "com.amazon.cardinal",
+    "com.amazon.sharingservice.android.client.proxy", "com.amazon.whisperplay.contracts",
+    "com.amazon.whisperplay.service.install", "com.amazon.whisperjoin.middleware.np",
+    "com.amazon.cpl", "com.amazon.device.messaging",
+    "com.amazon.audiohome", "com.amazon.wha.mediabrowserservice", "com.amazon.whasettings",
+    "com.amazon.alexa.externalmediaplayer.fireos", "com.amazon.alexamediaplayer.runtime.ftv",
+    "com.amazon.alexa.datastore.app", "com.amazon.tv.alexaalerts",
+    "com.amazon.tv.alexanotifications", "com.amazon.livedeviceservice", "com.amazon.tv.routing",
+    # Stub-backed updates (also enabled at day zero in this mock)
+    "com.amazon.firebat", "com.amazon.bueller.music", "com.amazon.aiondec",
+]
+
+THIRD_PARTY = [
+    "tv.dumbtv.home", "dnsfilter.android", "org.smarttube.stable", "com.stremio.one",
+    "com.esaba.downloader", "tv.mxliptv.app", "tv.miptv.max", "ar.tvplayer.tv",
+    "com.github.razenfr.xtratv", "io.github.jqssun.airplay",
+]
+
+# 3rd-party apps that register a BOOT_COMPLETED receiver (parking candidates).
+BOOT_RECEIVER_APPS = [
+    "tv.mxliptv.app", "io.github.jqssun.airplay", "ar.tvplayer.tv", "com.stremio.one",
+    "com.github.razenfr.xtratv", "com.esaba.downloader", "org.smarttube.stable", "tv.miptv.max",
+]
+
+STUB_PACKAGES = [
+    "com.amazon.cloud9", "com.amazon.firebat", "com.amazon.alexamediaplayer.runtime.ftv",
+    "com.amazon.bueller.music", "com.amazon.bueller.photos", "com.amazon.csm.htmlruntime",
+    "com.amazon.aiondec",
+]
+
+DEFAULT_FILTERS = {
+    "org.smarttube.stable": "speed",
+    "com.github.razenfr.xtratv": "speed",
+    "tv.miptv.max": "speed",
+    "ar.tvplayer.tv": "speed",
+    "io.github.jqssun.airplay": "speed",
+    "dnsfilter.android": "speed",
+    "com.stremio.one": "speed",
+    "com.esaba.downloader": "speed-profile",
+    "tv.dumbtv.home": "speed",
+    "com.amazon.tv.launcher": "speed",
+    "com.amazon.tv.settings.v2": "unknown",
+    "com.amazon.webview.chromium": "verify",
+    "com.amazon.webview": "verify",
+    "com.android.webview": "verify",
+    "tv.dumbtv.homebridge": "interpret-only",
+}
+
+PROTECTED = {
+    "com.amazon.tv.launcher", "com.amazon.firehomestarter", "com.android.systemui",
+    "com.amazon.tv.settings.v2", "com.amazon.tcomm", "com.amazon.venezia",
+    "com.amazon.device.software.ota", "com.amazon.tv.oobe", "com.amazon.tv.csapp",
+    "com.amazon.device.settings", "com.amazon.tv.devicecontrol",
+    "com.amazon.tv.devicecontrolsettings", "com.amazon.webview", "com.android.webview",
+    "com.android.bluetooth", "com.android.settings",
+}
+
+
+def fresh_state():
+    packages = list(REAL_PACKAGES)
+    packages += ["com.mock.pkg%03d" % i for i in range(250)]
+    # 90 filler disabled + the 7 stub-backed Amazon updates are already
+    # disabled-user at day zero (as on the real measured device: their
+    # /data/app updates are parsed every boot despite being disabled).
+    disabled = ["com.mock.disabled%03d" % i for i in range(90)] + list(STUB_PACKAGES)
+    return {
+        "packages": packages,
+        "disabled": disabled,
+        "settings": {
+            "global": {"window_animation_scale": "1",
+                       "transition_animation_scale": "1",
+                       "animator_duration_scale": "1",
+                       "netstats_enabled": "1",
+                       "captive_portal_detection_enabled": "1",
+                       "package_verifier_enable": "1"},
+            "secure": {"screensaver_enabled": "1",
+                       "screensaver_activate_on_sleep": "1",
+                       "screensaver_components":
+                           "com.amazon.ftv.screensaver/.app.services.ScreensaverService"},
+            "system": {"window_animation_scale": "1", "transition_animation_scale": "1"},
+        },
+        "filters": dict(DEFAULT_FILTERS),
+        "installed": {},
+        "stopped": [],
+        "whitelist": ["tv.dumbtv.home", "dnsfilter.android"],
+        "appops": {},
+        "disabled_components": [],
+        "data_apks": list(STUB_PACKAGES),
+        "focus": "tv.dumbtv.home/tv.dumbtv.home.Home",
+    }
+
+
+def load():
+    if os.path.exists(STATE):
+        try:
+            with open(STATE, encoding="utf-8") as fh:
+                return json.load(fh)
+        except Exception:
+            pass
+    return fresh_state()
+
+
+def save(st):
+    tmp = STATE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(st, fh, indent=1)
+    os.replace(tmp, STATE)
+
+
+def note(argv):
+    try:
+        with open(CALLS, "a", encoding="utf-8") as fh:
+            fh.write(" ".join(argv) + "\n")
+    except OSError:
+        pass
+
+
+def pkg_lines(names):
+    return "\n".join("package:" + p for p in sorted(names))
+
+
+def code_path(p, st):
+    if p in st.get("data_apks", []):
+        return "/data/app/%s-1/base.apk" % p
+    return "/system/priv-app/%s/%s.apk" % (p, p)
+
+
+def shell(cmd, st):
+    c = " ".join(cmd.split())
+
+    # ---- ping / network (smoke) ---------------------------------------------------
+    if c.startswith("ping "):
+        return ("PING 1.1.1.1 (1.1.1.1): 56 data bytes\n"
+                "64 bytes from 1.1.1.1: time=12.3 ms\n"
+                "64 bytes from 1.1.1.1: time=11.9 ms\n"
+                "2 packets transmitted, 2 received, 0% packet loss\n")
+    if c.startswith("ip -f inet addr show"):
+        return "    inet 192.0.2.42/24 brd 192.0.2.255 scope global wlan0\n"
+
+    # ---- packages -------------------------------------------------------------------
+    if c.startswith("pm list packages -e"):
+        names = [p for p in st["packages"] if p not in st["disabled"]]
+        return (str(len(names)) + "\n") if "| wc -l" in c else pkg_lines(names) + "\n"
+    if c.startswith("pm list packages -d"):
+        names = st["disabled"]
+        return (str(len(names)) + "\n") if "| wc -l" in c else pkg_lines(names) + "\n"
+    if c.startswith("pm list packages -3"):
+        names = [p for p in THIRD_PARTY if p in st["packages"]]
+        return pkg_lines(names) + "\n"
+    if c.startswith("pm list packages"):
+        if "| wc -l" in c:
+            return str(len(st["packages"])) + "\n"
+        m = re.search(r"\|\s*grep\s+(\S+)", c)
+        if m:
+            return pkg_lines([p for p in st["packages"] if m.group(1) in p]) + "\n"
+        return pkg_lines(st["packages"]) + "\n"
+    if c.startswith("pm path "):
+        p = c.split()[-1]
+        if p not in st["packages"]:
+            return ""
+        return "package:" + code_path(p, st) + "\n"
+    if c.startswith("pm disable-user --user 0 "):
+        tgt = c.split()[-1]
+        if "/" in tgt:  # component form: pkg/cls
+            pkg = tgt.split("/", 1)[0]
+            if pkg in PROTECTED:
+                return ("Error: java.lang.SecurityException: Cannot disable a protected "
+                        "package: " + pkg + "\n")
+            if tgt not in st["disabled_components"]:
+                st["disabled_components"].append(tgt)
+            return "Package " + tgt + " new state: disabled-user\n"
+        if tgt in PROTECTED:
+            return ("Error: java.lang.SecurityException: Cannot disable a protected package: "
+                    + tgt + "\n")
+        if tgt not in st["packages"]:
+            return "Error: package not found\n"
+        if tgt not in st["disabled"]:
+            st["disabled"].append(tgt)
+        return "Package " + tgt + " new state: disabled-user\n"
+    if c.startswith("pm enable --user 0 "):
+        tgt = c.split()[-1]
+        if "/" in tgt:
+            if tgt in st["disabled_components"]:
+                st["disabled_components"].remove(tgt)
+        elif tgt in st["disabled"]:
+            st["disabled"].remove(tgt)
+        return "Package " + tgt + " new state: enabled\n"
+    if c.startswith("pm uninstall "):
+        p = c.split()[-1]
+        if p in st.get("data_apks", []):
+            st["data_apks"].remove(p)  # stub reversion: /system stub remains
+            return "Success\n"
+        if p in st["packages"]:
+            st["packages"].remove(p)
+        return "Success\n"
+    if c.startswith("pm trim-caches"):
+        return ("Error: java.lang.SecurityException: Neither user 2000 nor current process has "
+                "android.permission.CLEAR_APP_CACHE.\n")
+
+    # ---- settings ---------------------------------------------------------------------
+    m = re.match(r"settings get (\w+) (\S+)$", c)
+    if m:
+        ns, key = m.group(1), m.group(2)
+        if ns == "secure" and key == "always_on_vpn_app":
+            return "dnsfilter.android\n"
+        return st["settings"].get(ns, {}).get(key, "null") + "\n"
+    m = re.match(r"settings put (\w+) (\S+) (.*)$", c)
+    if m:
+        st["settings"].setdefault(m.group(1), {})[m.group(2)] = m.group(3)
+        return ""
+    m = re.match(r"settings delete (\w+) (\S+)$", c)
+    if m:
+        st["settings"].get(m.group(1), {}).pop(m.group(2), None)
+        return ""
+    if c.startswith("settings list "):
+        ns = c.split()[-1]
+        return "\n".join(k + "=" + v for k, v in st["settings"].get(ns, {}).items()) + "\n"
+    if c.startswith("content insert"):
+        km = re.search(r"name:s:(\S+)", c)
+        vm = re.search(r"value:s:(\S+)", c)
+        if km and vm:
+            ns = "secure" if "content://settings/secure" in c else "global"
+            st["settings"].setdefault(ns, {})[km.group(1)] = vm.group(1)
+        return ""
+
+    # ---- dexopt / dumpsys package ------------------------------------------------------
+    m = re.match(r"cmd package compile -m (\S+) -f (\S+)$", c)
+    if m:
+        st["filters"][m.group(2)] = m.group(1)
+        return "Success\n"
+    m = re.match(r"cmd package compile --reset (\S+)$", c)
+    if m:
+        st["filters"][m.group(1)] = "interpret-only"
+        return "Success\n"
+    if c.startswith("dumpsys package ") and "|" in c:
+        p = c.split()[2]
+        if "versionCode" in c:
+            if p in st["installed"]:
+                return "    versionCode=%d minSdk=21 targetSdk=25\n" % st["installed"][p]
+            return ""
+        if "compilation_filter" in c:
+            return "    compilation_filter=%s\n" % st["filters"].get(p, "unknown")
+        if "User 0:" in c:
+            return "    User 0: installed=true stopped=%s enabled=0\n" % (
+                "true" if p in st["stopped"] else "false")
+        return "    enabled=0\n"
+    if c.startswith("dumpsys package "):
+        p = c.split()[2]
+        lines = ["Packages:",
+                 "  Package [%s]" % p,
+                 "    versionCode=%d" % st["installed"].get(p, 0),
+                 "    compilation_filter=%s" % st["filters"].get(p, "unknown"),
+                 "    codePath=%s" % code_path(p, st),
+                 "    enabled=0",
+                 "    User 0: installed=%s stopped=%s" % (
+                     "true" if p in st["packages"] else "false",
+                     "true" if p in st["stopped"] else "false")]
+        if p in BOOT_RECEIVER_APPS:
+            lines.append("    android.intent.action.BOOT_COMPLETED")
+        comps = [x for x in st.get("disabled_components", []) if x.startswith(p + "/")]
+        if comps:
+            lines.append("      disabledComponents:")
+            for x in comps:
+                cls = x.split("/", 1)[1]
+                if cls.startswith("."):
+                    cls = p + cls
+                lines.append("        " + cls)
+        return "\n".join(lines) + "\n"
+
+    # ---- HOME resolution / launch -------------------------------------------------------
+    if c.startswith("cmd package query-activities"):
+        blocks = [
+            ("950", "com.amazon.tv.launcher/.ui.HomeActivity_vNext"),
+            ("1", "com.amazon.firehomestarter/.HomeStarterActivity"),
+            ("0", "tv.dumbtv.home/.Home"),
+        ]
+        if "tv.dumbtv.homebridge" in st["installed"]:
+            blocks.append(("0", "tv.dumbtv.homebridge/.HomeBridgeActivity"))
+        blocks.append(("-1000", "com.amazon.tv.settings.v2/.system.FallbackHome"))
+        out = ["%d activities found:" % len(blocks)]
+        for prio, comp in blocks:
+            out.append("  priority=%s preferredOrder=0 match=0x108000 specificIndex=-1" % prio)
+            out.append("    " + comp)
+        return "\n".join(out) + "\n"
+    if c.startswith("cmd package resolve-activity"):
+        if "category.HOME" in c:
+            if "tv.dumbtv.homebridge" in st["installed"]:
+                comp = "tv.dumbtv.homebridge/.HomeBridgeActivity"
+            else:
+                comp = "com.amazon.tv.launcher/.ui.HomeActivity_vNext"
+            return ("priority=0 preferredOrder=0 match=0x108000 specificIndex=-1\n"
+                    + comp + "\n")
+        # resolve-activity ... <pkg>
+        pkg = c.split()[-1]
+        if pkg in st["packages"]:
+            return ("priority=0 preferredOrder=0 match=0x108000 specificIndex=-1\n"
+                    + pkg + "/" + pkg.split(".")[-1].capitalize() + "Activity\n")
+        return ""
+    if c.startswith("am force-stop "):
+        p = c.split()[-1]
+        if p not in st["stopped"]:
+            st["stopped"].append(p)
+        return ""
+    if c.startswith("am startservice "):
+        return "Starting service: Intent { cmp=%s }\n" % c.split()[-1]
+    m = re.match(r"am start(?: -W)? -n (\S+)", c)
+    if m:
+        st["focus"] = m.group(1)
+        return ("Starting: Intent { cmp=%s }\nStatus: ok\nActivity: %s\n"
+                "ThisTime: 350\nTotalTime: 900\nWaitTime: 1000\n"
+                % (m.group(1), m.group(1)))
+    if c.startswith("am start "):
+        return "Starting: Intent { %s }\n" % c
+    if c.startswith("input keyevent"):
+        if "KEYCODE_HOME" in c:
+            st["focus"] = "tv.dumbtv.home/tv.dumbtv.home.Home"
+        return ""
+    if c.startswith("monkey "):
+        m = re.search(r"-p (\S+)", c)
+        if m:
+            return "Events injected: 1\n  %s/.MainActivity\n" % m.group(1)
+        return ""
+
+    # ---- services / window / misc ---------------------------------------------------------
+    if c.startswith("dumpsys activity services"):
+        if "dnsfilter.android" in c:
+            return ("  * ServiceRecord{1 u0 dnsfilter.android/.DNSFilterService}\n"
+                    "    isForeground=true\n")
+        if "tv.dumbtv.homebridge" in c:
+            return ("  ServiceRecord{1 u0 tv.dumbtv.homebridge/.HomeBridgeGuardService}\n"
+                    "    app=ProcessRecord{2 u0a200 tv.dumbtv.homebridge}\n")
+        return ""
+    if c.startswith("dumpsys deviceidle whitelist"):
+        toks = c.split()
+        if len(toks) >= 4 and toks[3].startswith("+"):
+            p = toks[3][1:]
+            if p not in st["whitelist"]:
+                st["whitelist"].append(p)
+            return "Added: " + p + "\n"
+        if len(toks) >= 4 and toks[3].startswith("-"):
+            p = toks[3][1:]
+            if p in st["whitelist"]:
+                st["whitelist"].remove(p)
+            return "Removed: " + p + "\n"
+        return "com.android.systemui," + ",".join(st["whitelist"]) + "\n"
+    if c.startswith("appops get "):
+        toks = c.split()
+        mode = st.get("appops", {}).get(toks[2] + "|" + toks[3], "allow") if len(toks) > 3 else "allow"
+        op = toks[3] if len(toks) > 3 else "RUN_IN_BACKGROUND"
+        return "%s: %s\n" % (op, mode)
+    if c.startswith("appops set "):
+        toks = c.split()
+        if len(toks) >= 5:
+            st.setdefault("appops", {})[toks[2] + "|" + toks[3]] = toks[4]
+        return ""
+    if c.startswith("dumpsys window"):
+        pkg = st.get("focus", "tv.dumbtv.home/tv.dumbtv.home.Home").split("/")[0]
+        return ("mCurrentFocus=Window{abc1234 u0 %s}\n"
+                "mFocusedApp=AppWindowToken{1 token=Token{2 ActivityRecord{3 u0 %s t1}}\n"
+                % (st.get("focus", ""), st.get("focus", ""))) if pkg else ""
+    if c.startswith("dumpsys activity activities"):
+        return ("mResumedActivity: ActivityRecord{abc1234 u0 %s t1}\n"
+                % st.get("focus", ""))
+    if c.startswith("dumpsys power"):
+        return "mWakefulness=Awake\n"
+    if c.startswith("cat /proc/loadavg"):
+        return "0.42 0.35 0.30 1/700 12345\n"
+    if c.startswith("cat /proc/uptime"):
+        return "30.00 10.00\n"
+    if c.startswith("cat /proc/meminfo"):
+        return "MemTotal:        1536000 kB\nMemAvailable:     900000 kB\n"
+    if c.startswith("df /data"):
+        return ("Filesystem       1K-blocks      Used Available Use% Mounted on\n"
+                "/dev/block/data        5800000   3500000   2300000  61% /data\n")
+    if c.startswith("getprop "):
+        props = {"sys.boot_completed": "1",
+                 "ro.product.model": "AFTMM",
+                 "ro.product.device": "mantis",
+                 "ro.build.version.release": "7.1.2",
+                 "ro.build.version.sdk": "25",
+                 "ro.build.display.id": "NS6711/5908N",
+                 "ro.build.fingerprint":
+                     "Amazon/mantis/mantis:6.0/NS6711/5908N:user/amz-p,release-keys"}
+        out = [v for k, v in props.items() if k in c]
+        return ("\n".join(out) + "\n") if out else "\n"
+    if c == "true" or c.startswith("echo __ok__"):
+        return "__ok__\n" if c.startswith("echo") else ""
+    if c.startswith("id"):
+        return "uid=2000(shell) gid=2000(shell) groups=2000(shell)\n"
+    return ""
+
+
+def main():
+    argv = sys.argv[1:]
+    note(argv)
+
+    serial = None
+    rest = []
+    i = 0
+    while i < len(argv):
+        if argv[i] == "-s" and i + 1 < len(argv):
+            serial = argv[i + 1]
+            i += 2
+            continue
+        rest.append(argv[i])
+        i += 1
+
+    if not rest:
+        return 0
+
+    st = load()
+    action = rest[0]
+
+    if action == "devices":
+        print("List of devices attached")
+        print("mock-aftmm:5555\tdevice")
+        return 0
+    if action == "connect":
+        print("connected to %s" % rest[1] if len(rest) > 1 else "connected")
+        return 0
+    if action == "disconnect":
+        return 0
+    if action == "wait-for-device":
+        return 0
+    if action == "get-state":
+        print("device")
+        return 0
+    if action in ("start-server", "kill-server", "reconnect"):
+        return 0
+    if action == "version":
+        print("Android Debug Bridge version 1.0.41 (mock)")
+        return 0
+    if action == "logcat":
+        return 0  # empty log: no FATAL EXCEPTION lines
+    if action == "exec-out":
+        png = os.environ.get("MOCK_SCREENSHOT_PNG", "")
+        if png and os.path.exists(png):
+            with open(png, "rb") as fh:
+                sys.stdout.buffer.write(fh.read())
+        return 0
+    if action == "pull":
+        remote = rest[1] if len(rest) > 1 else ""
+        local = rest[2] if len(rest) > 2 else "."
+        pkg = ""
+        m = re.search(r"/data/app/([^/]+?)(?:-\d+)?/base\.apk$", remote)
+        if m:
+            pkg = m.group(1)
+        payload = ("MOCKAPK:" + (pkg or remote) + "\n").encode() * 64
+        try:
+            with open(local, "wb") as fh:
+                fh.write(payload)
+            print("%s: 1 file pulled, 0 skipped. %.1f MB/s (%d bytes in 0.001s)"
+                  % (remote, len(payload) / 1048576.0, len(payload)))
+        except OSError as e:
+            print("adb: error: cannot create '%s': %s" % (local, e))
+            return 1
+        return 0
+    if action == "install":
+        apk = rest[-1]
+        base = os.path.basename(apk)
+        if base == "homebridge.apk" or base == "home_trampoline.apk":
+            st["installed"]["tv.dumbtv.homebridge"] = 5
+            st["filters"].setdefault("tv.dumbtv.homebridge", "interpret-only")
+            if "tv.dumbtv.homebridge" not in st["packages"]:
+                st["packages"].append("tv.dumbtv.homebridge")
+        else:
+            # Stub restore: <pkg>.apk where <pkg> is a known package.
+            pkg = base[:-4] if base.endswith(".apk") else base
+            if pkg in st["packages"]:
+                if pkg not in st["data_apks"]:
+                    st["data_apks"].append(pkg)
+            else:
+                st["installed"][pkg] = 1
+        save(st)
+        print("Success")
+        return 0
+    if action == "uninstall":
+        p = rest[-1]
+        st["installed"].pop(p, None)
+        if p in st["packages"]:
+            st["packages"].remove(p)
+        if p in st["disabled"]:
+            st["disabled"].remove(p)
+        if p in st["data_apks"]:
+            st["data_apks"].remove(p)
+        save(st)
+        print("Success")
+        return 0
+    if action in ("push", "shell"):
+        cmd = " ".join(rest[1:])
+        out = shell(cmd, st)
+        save(st)
+        sys.stdout.write(out)
+        return 0
+    if action == "reboot":
+        return 0
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

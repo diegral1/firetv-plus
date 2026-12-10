@@ -1,0 +1,28 @@
+# FireTV+ runtime state (per-device backups, snapshots, stub APKs, logs)
+backups/
+results/
+*.log
+*.png
+screenshots/
+
+# Local Android toolchains / build output / signing material
+sdk/
+homebridge/sdk/
+homebridge/build/
+homebridge/debug.keystore
+*.keystore
+
+# Benchmark outputs (written by bench/benchmark.py)
+benchmark*.json
+*.tsv
+
+# Python
+__pycache__/
+*.pyc
+
+# Editor noise
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
