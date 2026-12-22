@@ -255,6 +255,8 @@ def shell(cmd, st):
     if c.startswith("pm trim-caches"):
         return ("Error: java.lang.SecurityException: Neither user 2000 nor current process has "
                 "android.permission.CLEAR_APP_CACHE.\n")
+    if c.startswith("pm grant "):
+        return ""
 
     # ---- settings ---------------------------------------------------------------------
     m = re.match(r"settings get (\w+) (\S+)$", c)
@@ -518,7 +520,7 @@ def main():
         apk = rest[-1]
         base = os.path.basename(apk)
         if base == "homebridge.apk" or base == "home_trampoline.apk":
-            st["installed"]["tv.dumbtv.homebridge"] = 5
+            st["installed"]["tv.dumbtv.homebridge"] = 7
             st["filters"].setdefault("tv.dumbtv.homebridge", "interpret-only")
             if "tv.dumbtv.homebridge" not in st["packages"]:
                 st["packages"].append("tv.dumbtv.homebridge")

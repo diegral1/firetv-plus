@@ -11,14 +11,14 @@
   zero Amazon frames on the boot path. The residual ~100 ms Amazon flash
   on a later HOME press is an OS pin (see README "Honest limitations").
 
-  v5: resolves the custom launcher at runtime (any sideloaded HOME app),
-  removed the dead pre-warm BOOT_COMPLETED broadcast (non-system apps
-  cannot send it on API 25) and the long-dead homekey receiver.
+  v7: HomeBridgeApp signals Fire OS' FireTvWmsCallback that the real home is
+  ready via Settings.Secure "bootanim.real_home_ready" immediately at process
+  start, catching the earlier BootAnimation part01 loop boundary.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="tv.dumbtv.homebridge"
-    android:versionCode="5"
-    android:versionName="1.4"
+    android:versionCode="7"
+    android:versionName="1.6"
     android:installLocation="internalOnly">
 
     <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="25" />
@@ -27,8 +27,11 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Normal permission (auto-granted): killBackgroundProcesses() down to SERVICE_ADJ=500. -->
     <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
+    <!-- Granted via `adb shell pm grant` (signature|privileged): write bootanim.real_home_ready. -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
 
     <application
+        android:name=".HomeBridgeApp"
         android:label="DumbTV Home Bridge"
         android:icon="@android:drawable/sym_def_app_icon"
         android:allowBackup="false"
@@ -72,6 +75,7 @@
             <intent-filter android:priority="999">
                 <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.USER_UNLOCKED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>

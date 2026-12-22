@@ -30,6 +30,8 @@ public class HomeBridgeBootReceiver extends BroadcastReceiver {
     private static final String ACTION_LOCKED_BOOT_COMPLETED =
             "android.intent.action.LOCKED_BOOT_COMPLETED";
     private static final String ACTION_BOOT_COMPLETED = Intent.ACTION_BOOT_COMPLETED;
+    private static final String ACTION_USER_UNLOCKED =
+            "android.intent.action.USER_UNLOCKED";
 
     private static final int LAUNCH_FLAGS =
             Intent.FLAG_ACTIVITY_NEW_TASK
@@ -45,6 +47,7 @@ public class HomeBridgeBootReceiver extends BroadcastReceiver {
         final String action = intent.getAction();
         if (!ACTION_BOOT_COMPLETED.equals(action)
                 && !ACTION_LOCKED_BOOT_COMPLETED.equals(action)
+                && !ACTION_USER_UNLOCKED.equals(action)
                 && !Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
             return;
         }
@@ -64,9 +67,11 @@ public class HomeBridgeBootReceiver extends BroadcastReceiver {
 
         ComponentName custom = HomeBridgeActivity.resolveCustomHome(context);
         if (custom != null && start(context, custom)) {
+            HomeBridgeActivity.signalRealHomeReady(context, 0L);
             return;
         }
         if (start(context, new ComponentName("tv.dumbtv.home", "tv.dumbtv.home.Home"))) {
+            HomeBridgeActivity.signalRealHomeReady(context, 0L);
             return;
         }
         Log.w(TAG, "custom launcher unavailable at boot - falling back to the Amazon launcher");

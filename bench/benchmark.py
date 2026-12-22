@@ -78,7 +78,9 @@ FOCUSED_ACT_RE = re.compile(
 WAKE_RE = re.compile(r"mWakefulness=(\w+)")
 BOOT_EVENT_RE = re.compile(
     r"^\s*([\d.]+)\s+\d+\s+\d+\s+[IVW]\s+"
-    r"(boot_progress_\w+|sf_stop_bootanim):\s*(\d+)")
+    r"(boot_progress_\w+|sf_stop_bootanim|wm_boot_animation_done):\s*(\d+)")
+SF_FRAME_DUR_BOOTANIM_RE = re.compile(
+    r"sf_frame_dur:\s*\[\s*BootAnimation\s*,\s*([-\d,\s]+)\]")
 EVENT_LINE_RE = re.compile(
     r"^\s*([\d.]+)\s+\d+\s+\d+\s+[IVW]\s+(\S+):\s*(.*)$")
 
@@ -327,6 +329,8 @@ def capture_boot_logs(adb):
     if rc == 0:
         for line in ev.splitlines():
             if ("boot_progress" in line or "sf_stop_bootanim" in line
+                    or "wm_boot_animation_done" in line
+                    or ("sf_frame_dur" in line and "BootAnimation" in line)
                     or ("am_proc_start" in line
                         and ("launcher" in line or "dumbtv" in line))):
                 events.append(line.strip())
@@ -339,7 +343,17 @@ def capture_boot_logs(adb):
                     or ("ActivityManager: Start proc" in line
                         and ("launcher" in line or "dumbtv" in line))):
                 marks.append(line.strip())
-    return {"boot_events": events[-60:], "display_marks": marks[-30:]}
+    # Fire OS 6's FireTvWmsCallback logs why it stopped BootAnimation in the
+    # system buffer: "real home sent signal" vs "timer elapsed ...".
+    rc, sy, _ = adb.shell(
+        "logcat -b system -d -v epoch | grep FireTvWmsCallback", timeout=25)
+    callbacks = []
+    if rc == 0:
+        for line in sy.splitlines():
+            if "FireTvWmsCallback" in line:
+                callbacks.append(line.strip())
+    return {"boot_events": events[-60:], "display_marks": marks[-30:],
+            "wms_callback": callbacks[-10:]}
 
 
 def capture_boot_trace(adb):
@@ -467,6 +481,13 @@ def derive_boot_forensics(samples, logs):
         "amazon_visible_from_screen_on_s": None,
         "amazon_visible_from_launcher_proc_s": None,
         "dumbtv_after_screen_on_s": None,
+        "wm_boot_animation_done_uptime_s": None,
+        "wm_boot_animation_done_t_s": None,
+        "t_logo_gone_derived_s": None,
+        "bootanim_frame_count": None,
+        "bootanim_stop_reason": None,
+        "sf_frame_dur_bootanim": [],
+        "wms_callback_lines": [],
         "raw_boot_events": (logs or {}).get("boot_events", []),
         "raw_display_marks": (logs or {}).get("display_marks", []),
         "notes": [],
@@ -520,10 +541,44 @@ def derive_boot_forensics(samples, logs):
         if "boot_progress_ams_ready" in forensics["stages"]:
             forensics["t_ams_ready_derived_s"] = forensics["stages"][
                 "boot_progress_ams_ready"]["t_s"]
+        wm_done = forensics["stages"].get("wm_boot_animation_done")
+        if wm_done:
+            forensics["wm_boot_animation_done_uptime_s"] = wm_done["uptime_s"]
+            forensics["wm_boot_animation_done_t_s"] = wm_done["t_s"]
+            forensics["t_logo_gone_derived_s"] = wm_done["t_s"]
         forensics["launcher_proc_start_s"] = forensics[
             "proc_start_estimates_s"].get(LAUNCHER_PKG)
     else:
         forensics["notes"].append("No /proc/uptime samples; cannot anchor stages.")
+
+    # BootAnimation frame count from SurfaceFlinger's sf_frame_dur event
+    # (window, then 7 frame-duration histogram buckets; frame count is the sum).
+    frame_lines = []
+    frame_count = None
+    for line in raw_events:
+        m = SF_FRAME_DUR_BOOTANIM_RE.search(line)
+        if not m:
+            continue
+        frame_lines.append(line.strip())
+        buckets = [int(v) for v in re.findall(r"-?\d+", m.group(1))]
+        if buckets:
+            frame_count = sum(buckets)
+    forensics["sf_frame_dur_bootanim"] = frame_lines
+    forensics["bootanim_frame_count"] = frame_count
+
+    # FireTvWmsCallback stop reason from logcat -b system.
+    wms_lines = list((logs or {}).get("wms_callback") or [])
+    forensics["wms_callback_lines"] = wms_lines
+    stop_reason = None
+    for line in wms_lines:
+        low = line.lower()
+        if "real home sent signal" in low:
+            stop_reason = "real_home_signal"
+        elif "timer elapsed" in low:
+            stop_reason = "timer_elapsed"
+        elif "stopping boot animation" in low:
+            stop_reason = "unknown"
+    forensics["bootanim_stop_reason"] = stop_reason
 
     if forensics["t_screen_on_derived_s"] is not None:
         amazon_last = next((s["t"] for s in reversed(samples)
@@ -792,15 +847,46 @@ def run_boot_sampling(adb, t0, t_ready, do_verify=True):
             break
         time.sleep(0.5)
 
-    metrics = derive_reboot_metrics(samples, t0)
+    # Re-read the boot logs at the end of the sampling window: the boot
+    # animation can finish (wm_boot_animation_done / sf_frame_dur) and
+    # FireTvWmsCallback can log its stop reason AFTER adb first reconnects
+    # (e.g. the stock 60 s timer path). Merge by exact line.
     logs = logs_holder.get("logs")
+    late_logs_error = None
+    try:
+        late_logs = capture_boot_logs(adb)
+        if logs:
+            for key in ("boot_events", "display_marks", "wms_callback"):
+                merged = list(logs.get(key) or [])
+                seen = set(merged)
+                for line in late_logs.get(key) or []:
+                    if line not in seen:
+                        merged.append(line)
+                        seen.add(line)
+                logs[key] = merged
+        else:
+            logs = late_logs
+            logs_holder["logs"] = logs
+    except Exception as exc:  # noqa: BLE001
+        late_logs_error = str(exc)
+
+    metrics = derive_reboot_metrics(samples, t0)
     if logs:
         metrics["boot_forensics"] = derive_boot_forensics(samples, logs)
         log(f"  boot forensics: {len(logs['boot_events'])} boot events, "
             f"{len(logs['display_marks'])} display marks")
+        bf = metrics["boot_forensics"]
+        log(f"  boot forensics: wm_boot_animation_done="
+            f"{bf.get('wm_boot_animation_done_uptime_s')}s "
+            f"logo_gone~{bf.get('t_logo_gone_derived_s')}s "
+            f"bootanim_frames={bf.get('bootanim_frame_count')} "
+            f"stop_reason={bf.get('bootanim_stop_reason')}")
     elif "error" in logs_holder:
         metrics.setdefault("notes", []).append(
             f"logcat capture failed: {logs_holder['error']}")
+    if late_logs_error:
+        metrics.setdefault("notes", []).append(
+            f"late boot log re-read failed: {late_logs_error}")
 
     trace = logs_holder.get("trace")
     trace_rows = list((trace or {}).get("rows") or [])
@@ -1585,6 +1671,10 @@ def main():
             [f.get("t_boot_completed_derived_s") for f in forensics]),
         "median_t_screen_on_derived_s": median(
             [f.get("t_screen_on_derived_s") for f in forensics]),
+        "median_wm_boot_animation_done_uptime_s": median(
+            [f.get("wm_boot_animation_done_uptime_s") for f in forensics]),
+        "median_t_logo_gone_derived_s": median(
+            [f.get("t_logo_gone_derived_s") for f in forensics]),
         "median_amazon_home_duration_sampled_s": median(
             [m["amazon_home_duration_s"] for m in boot_meta]),
         "median_amazon_visible_from_screen_on_s": median(

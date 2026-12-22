@@ -110,6 +110,9 @@ PY
       printf 'setting\tsecure\tscreensaver_enabled\t%s\n'      "$(bak_get secure screensaver_enabled)"
       printf 'setting\tsecure\tscreensaver_activate_on_sleep\t%s\n' "$(bak_get secure screensaver_activate_on_sleep)"
       printf 'setting\tsecure\tscreensaver_components\t%s\n' "$(bak_get secure screensaver_components)"
+      printf 'setting\tglobal\twifi_networks_available_notification_on\t%s\n' "$(bak_get global wifi_networks_available_notification_on)"
+      printf 'setting\tsecure\twake_gesture_enabled\t%s\n' "$(bak_get secure wake_gesture_enabled)"
+      printf 'setting\tsecure\tdouble_tap_to_wake\t%s\n' "$(bak_get secure double_tap_to_wake)"
       for c in "${PRUNE_COMPONENTS[@]}"; do printf 'component\t%s\t\t\n' "$c"; done
       for p in "${APPOPS_TARGETS[@]}"; do
         printf 'appop\t%s\tRUN_IN_BACKGROUND\tallow\n' "$p"

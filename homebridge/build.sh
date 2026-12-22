@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # build.sh - build + sign FireTV+ HomeBridge (tv.dumbtv.homebridge, API 25).
 #
-# Produces: dist/homebridge.apk (v5, v1/JAR-signed with SHA256withRSA,
+# Produces: dist/homebridge.apk (v7, v1/JAR-signed with SHA256withRSA,
 # ready for `adb install -r`). v1 signing is mandatory here: Fire OS 6 is
 # API 25 and this app targets API 25, so a v1-only signature is accepted.
 #
@@ -91,8 +91,8 @@ echo "==> [1/6] aapt2 link (compile manifest, no resources)"
   --java "$BUILD/gen" \
   --min-sdk-version 21 \
   --target-sdk-version 25 \
-  --version-code 5 \
-  --version-name 1.4
+  --version-code 7 \
+  --version-name 1.6
 
 echo "==> [2/6] javac"
 SOURCES="$(find "$HERE/src" -name '*.java' | sort)"
@@ -161,10 +161,16 @@ grep -q "fireos.intent.category.MAIN_HOME" "$BUILD/manifest_xmltree.txt" \
   || die "fireos.intent.category.MAIN_HOME missing"
 grep -q "android.permission.KILL_BACKGROUND_PROCESSES" "$BUILD/manifest_xmltree.txt" \
   || die "KILL_BACKGROUND_PROCESSES permission missing"
+grep -q "android.permission.WRITE_SECURE_SETTINGS" "$BUILD/manifest_xmltree.txt" \
+  || die "WRITE_SECURE_SETTINGS permission missing"
+grep -q "android.intent.action.USER_UNLOCKED" "$BUILD/manifest_xmltree.txt" \
+  || die "USER_UNLOCKED receiver action missing"
 grep -q "HomeBridgeGuardService" "$BUILD/manifest_xmltree.txt" \
   || die "HomeBridgeGuardService is not declared"
-grep -q "versionCode(0x0101021b)=5" "$BUILD/manifest_xmltree.txt" \
-  || die "versionCode is not 5"
+grep -q "HomeBridgeApp" "$BUILD/manifest_xmltree.txt" \
+  || die "HomeBridgeApp is not declared as android:name"
+grep -q "versionCode(0x0101021b)=7" "$BUILD/manifest_xmltree.txt" \
+  || die "versionCode is not 7"
 grep -q "$PKG" "$BUILD/badging.txt" \
   || die "unexpected package name in APK"
 grep -q "directBootAware" "$BUILD/manifest_xmltree.txt" \

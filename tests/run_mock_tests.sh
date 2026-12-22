@@ -112,6 +112,9 @@ assert "com.amazon.tv.launcher" not in disabled, "Amazon launcher must stay enab
 settings = {(e["namespace"], e["key"]) for e in d["settings"]}
 assert ("global", "alarm_manager_constants") in settings, "min_futurity not journaled"
 assert ("global", "hide_error_dialogs") in settings, "hide_error_dialogs not journaled"
+assert ("global", "wifi_networks_available_notification_on") in settings, "wifi notification setting not journaled"
+assert ("secure", "wake_gesture_enabled") in settings, "wake_gesture_enabled not journaled"
+assert ("secure", "double_tap_to_wake") in settings, "double_tap_to_wake not journaled"
 assert d["counts"]["stub_reverts"] >= 3, d["counts"]
 assert d["counts"]["parked"] >= 1, d["counts"]
 dex = {e["package"]: e["after"] for e in d["dexopt"]}
@@ -203,8 +206,8 @@ run_ftv hb1 apply --profile homebridge --target "$TARGET" --yes
 python3 - "$MOCK_ADB_STATE" <<'PY' || note_fail "homebridge-only install assertion failed"
 import json, sys
 st = json.load(open(sys.argv[1], encoding="utf-8"))
-assert st["installed"].get("tv.dumbtv.homebridge") == 5, st["installed"]
-print("PASS homebridge-only: v5 installed")
+assert st["installed"].get("tv.dumbtv.homebridge") == 7, st["installed"]
+print("PASS homebridge-only: v7 installed")
 PY
 run_ftv hb_rollback rollback --target "$TARGET"
 python3 - "$WORK/initial.json" "$MOCK_ADB_STATE" <<'PY' || note_fail "homebridge-only rollback assertions failed"

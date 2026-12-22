@@ -8,7 +8,7 @@ import android.os.IBinder;
 import android.os.Looper;
 
 /**
- * Minimal resident helper (v5).
+ * Minimal resident helper (v6).
  *
  * <p>Measurement proved these dead on Fire OS 6.7.1.1, so they are gone:
  * <ul>

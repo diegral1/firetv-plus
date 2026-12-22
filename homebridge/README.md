@@ -8,6 +8,9 @@ fallbacks: `tv.dumbtv.home/.Home`, then the stock launcher).
 
 Components:
 
+- `HomeBridgeApp` — direct-boot `Application`; signals
+  `bootanim.real_home_ready=1` immediately at process start (v7) to catch the
+  earlier BootAnimation `part01` loop boundary.
 - `HomeBridgeActivity` — transparent HOME activity (priority 999, never
   finishes; launches the custom launcher before attaching its window).
 - `HomeBridgeBootReceiver` — `LOCKED_BOOT_COMPLETED` / `BOOT_COMPLETED` /
@@ -28,7 +31,7 @@ it on API 25).
 ## Build
 
 Uses only the JDK + Android SDK build-tools (auto-discovered) and produces a
-v1/JAR-signed `dist/homebridge.apk` (v5 / 1.4) for `adb install -r`:
+v1/JAR-signed `dist/homebridge.apk` (v7 / 1.6) for `adb install -r`:
 
 ```bash
 ./build.sh

@@ -133,6 +133,7 @@ MAX_PACKAGES=(
   com.amazon.sharingservice.android.client.proxy com.amazon.whisperplay.contracts
   com.amazon.whisperplay.service.install com.amazon.whisperjoin.middleware.np com.amazon.cpl
   com.amazon.device.messaging             # Amazon ADM push
+  com.amazon.whad                         # persistent multi-room speaker daemon (not Alexa voice search)
 )
 
 # ---------------------------------------------------------------------------
@@ -141,7 +142,7 @@ MAX_PACKAGES=(
 # protected HDMI-CEC equipment control and stay untouched.
 # ---------------------------------------------------------------------------
 ALEXA_PACKAGES=(
-  com.amazon.vizzini com.amazon.audiohome com.amazon.whad com.amazon.wha.mediabrowserservice
+  com.amazon.vizzini com.amazon.audiohome com.amazon.wha.mediabrowserservice
   com.amazon.whasettings com.amazon.alexa.externalmediaplayer.fireos
   com.amazon.alexamediaplayer.runtime.ftv com.amazon.alexa.datastore.app
   com.amazon.tv.alexaalerts com.amazon.tv.alexanotifications com.amazon.livedeviceservice
@@ -157,6 +158,9 @@ STUB_CANDIDATES=(
   com.amazon.cloud9 com.amazon.firebat com.amazon.alexamediaplayer.runtime.ftv
   com.amazon.bueller.music com.amazon.bueller.photos com.amazon.csm.htmlruntime
   com.amazon.aiondec
+  com.amazon.ftv.xpicker com.amazon.shoptv.firetv.client com.amazon.ods.kindleconnect
+  com.amazon.alexa.datastore.app com.amazon.tv.ffsprovisioneeclient
+  com.amazon.shoptv.client com.amazon.gamehub
 )
 
 # Boot-receiver pruning (Safe + Max): keeps each app fully functional when
@@ -184,6 +188,7 @@ APPOPS_TARGETS=(
   com.amazon.whisperlink.core.android com.amazon.tcomm com.amazon.tv.csapp
   com.amazon.tv.oobe com.amazon.securitysyncclient
   com.amazon.device.software.ota com.amazon.device.software.ota.override
+  com.amazon.device.rdmapplication com.amazon.device.messaging
 )
 
 BRIDGE_PKG="tv.dumbtv.homebridge"

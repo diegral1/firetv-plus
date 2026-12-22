@@ -230,20 +230,28 @@ install_homebridge() {
   local sha vc
   sha="$(sha256sum "$apk" | awk '{print $1}')"
   vc="$(shell_out "dumpsys package $BRIDGE_PKG" | grep -m1 -o 'versionCode=[0-9]*' | cut -d= -f2)"
-  if [ "${vc:-0}" = "5" ]; then
-    log "= HomeBridge v5 already installed (sha256 $sha)"
-    return 0
-  fi
-  run_host install -r -g "$apk"
-  if printf '%s' "$LAST_OUT" | grep -q "Success"; then
-    journal install "$BRIDGE_PKG" "absent-or-older" "installed" "sha256=$sha"
-    pkg_state "$BRIDGE_PKG" | grep -q enabled || echo "$BRIDGE_PKG" >> "$WORK_DIR/pkg_enabled_now"
+  if [ "${vc:-0}" = "7" ]; then
+    log "= HomeBridge v7 already installed (sha256 $sha)"
   else
-    warn "HomeBridge install failed: $LAST_OUT"
-    journal install "$BRIDGE_PKG" "absent-or-older" "install-FAILED" "sha256=$sha"
-    return 1
+    run_host install -r -g "$apk"
+    if printf '%s' "$LAST_OUT" | grep -q "Success"; then
+      journal install "$BRIDGE_PKG" "absent-or-older" "installed" "sha256=$sha"
+      pkg_state "$BRIDGE_PKG" | grep -q enabled || echo "$BRIDGE_PKG" >> "$WORK_DIR/pkg_enabled_now"
+    else
+      warn "HomeBridge install failed: $LAST_OUT"
+      journal install "$BRIDGE_PKG" "absent-or-older" "install-FAILED" "sha256=$sha"
+      return 1
+    fi
+    compile_package "$BRIDGE_PKG" speed
   fi
-  compile_package "$BRIDGE_PKG" speed
+  # Always re-assert WRITE_SECURE_SETTINGS so bootanim.real_home_ready can be
+  # written by the bridge (fresh installs and already-v7 devices alike).
+  run "pm grant $BRIDGE_PKG android.permission.WRITE_SECURE_SETTINGS"
+  if printf '%s' "$LAST_OUT" | grep -qi "error\|exception\|failure"; then
+    warn "could not grant WRITE_SECURE_SETTINGS to $BRIDGE_PKG: $LAST_OUT"
+  else
+    log "= granted WRITE_SECURE_SETTINGS to $BRIDGE_PKG"
+  fi
   # Clear the stopped state so boot broadcasts are delivered after the next
   # reboot. NOTE: this launches the bridge once -> the TV switches to your
   # custom launcher right now.
@@ -466,6 +474,9 @@ apply_profile() {
   set_setting global standard_background_process_limit 4
   set_setting secure screensaver_enabled 0
   set_setting secure screensaver_activate_on_sleep 0
+  set_setting global wifi_networks_available_notification_on 0
+  set_setting secure wake_gesture_enabled 0
+  set_setting secure double_tap_to_wake 0
   if [ "$profile" = "max" ]; then
     set_setting global hide_error_dialogs 1
   fi
